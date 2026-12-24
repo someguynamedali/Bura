@@ -1,0 +1,16 @@
+{
+  "name": "bura-home",
+  "version": "1.0.0",
+  "description": "Карточная игра «Бура» по домашним правилам: боты без интернета и игра с друзьями по коду комнаты",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server/index.js",
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && node src/server/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": { "ws": "^8.18.0" },
+  "devDependencies": { "esbuild": "^0.28.0" }
+}
