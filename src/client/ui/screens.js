@@ -44,7 +44,8 @@ export function signInScreen({ room, problem }) {
     problem && h('p.error', { role: 'alert' }, t(problem === 'cancelled' ? 'auth.cancelled' : 'auth.failed')),
     inAppBrowser() && [h('p.notice', {}, t('auth.inApp')), h('button.btn.second', { id: 'copy-link', onclick: copy }, t('auth.copy')), note],
     h('a.btn.main', { id: 'google', href: signInUrl(room) }, t('auth.google')),
-    h('p', {}, t('auth.why')));
+    h('p', {}, t('auth.why')),
+    h('p.links', {}, h('a', { href: '/privacy.html' }, t('auth.privacy')), h('a', { href: '/terms.html' }, t('auth.terms'))));
 }
 
 function purse(bonus) {

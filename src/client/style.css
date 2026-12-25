@@ -89,6 +89,9 @@ input[type='text'] {
   color: var(--ink);
   font-size: 18px;
 }
+.rules a, .links a { color: #fff; }
+.menu .links { display: flex; flex-wrap: wrap; margin: 0; }
+.links a { display: inline-block; padding: 10px 20px 10px 0; }
 a.btn { display: grid; place-items: center; text-decoration: none; }
 .menu .error { margin: 0; }
 .menu .notice { margin: 0; color: var(--ink); }

@@ -11,6 +11,6 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || /^\/(api|auth)\//.test(url.pathname)) return;
-  const key = e.request.mode === 'navigate' ? '/' : e.request;
+  const key = e.request.mode === 'navigate' && url.pathname === '/' ? '/' : e.request;
   e.respondWith(caches.open(VERSION).then((c) => c.match(key)).then((hit) => hit || fetch(e.request)));
 });
