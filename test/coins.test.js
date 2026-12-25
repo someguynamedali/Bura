@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -222,17 +223,18 @@ async function withAuth(t) {
     if (fn === 'claim_bonus') { bonus = false; return user(); }
     throw new Error(fn);
   };
-  const asked = [];
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const idToken = (extra, key = privateKey) => {
+    const text = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ ...claims, ...extra })}`;
+    return `${text}.${sign('RSA-SHA256', Buffer.from(text), key).toString('base64url')}`;
+  };
   const claims = { aud: 'client', iss: 'https://accounts.google.com', exp: Date.now() / 1000 + 60, sub: '42', given_name: 'Айбек' };
   const auth = new Auth({
     accounts: new Accounts(rpc),
     clientId: 'client',
-    clientSecret: 'secret',
     publicUrl: 'https://bura.test',
-    fetch: async (url, { body }) => {
-      asked.push(Object.fromEntries(body));
-      return new Response(JSON.stringify({ id_token: `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.x` }));
-    },
+    fetch: async () => new Response(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256' }] })),
   });
   const dist = await mkdtemp(join(tmpdir(), 'bura-'));
   await writeFile(join(dist, 'index.html'), '<!DOCTYPE html>');
@@ -242,12 +244,13 @@ async function withAuth(t) {
   const base = `http://127.0.0.1:${server.port}`;
   const get = (path, cookie = '', method = 'GET', origin = 'https://bura.test') =>
     fetch(base + path, { method, redirect: 'manual', headers: { cookie, ...(method === 'POST' && { origin }) } });
-  return { server, get, asked, claims, sessions };
+  const callback = (form, cookie) => fetch(base + '/auth/callback', { method: 'POST', redirect: 'manual', headers: { cookie, origin: 'https://accounts.google.com' }, body: new URLSearchParams(form) });
+  return { server, get, callback, idToken, sessions };
 }
 const cookies = (res) => res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
 
 test('вход через Google: имя без почты, код комнаты не теряется, выход закрывает сессию', async (t) => {
-  const { get, asked, sessions, server } = await withAuth(t);
+  const { get, callback, idToken, sessions, server } = await withAuth(t);
   assert.deepEqual(await (await get('/api/me')).json(), { auth: true, user: null });
   assert.equal((await get('/bura-offline.html')).status, 404);
 
@@ -255,9 +258,9 @@ test('вход через Google: имя без почты, код комнат�
   const ask = new URL(go.headers.get('location'));
   assert.equal(ask.searchParams.get('scope'), 'openid profile');
   assert.equal(ask.searchParams.get('redirect_uri'), 'https://bura.test/auth/callback');
-  const back = await get(`/auth/callback?code=c&state=${ask.searchParams.get('state')}`, cookies(go));
+  assert.match(go.headers.getSetCookie()[0], /SameSite=None; Secure/);
+  const back = await callback({ state: ask.searchParams.get('state'), id_token: idToken({ nonce: ask.searchParams.get('nonce') }) }, cookies(go));
   assert.equal(back.headers.get('location'), '/?room=123456');
-  assert.equal(asked[0].client_secret, 'secret');
   const set = back.headers.getSetCookie().find((c) => c.startsWith('bura_sid'));
   assert.match(set, /HttpOnly; SameSite=Lax; Secure/);
   const sid = set.split(';')[0];
@@ -281,23 +284,36 @@ test('вход через Google: имя без почты, код комнат�
   assert.deepEqual(await ws({ origin: 'https://bura.test', cookie: sid }), { t: 'closed', reason: 'signin' });
 });
 
-test('вход отклоняется при чужом state, отказе и чужом токене', async (t) => {
-  const { get, claims } = await withAuth(t);
+test('вход отклоняется: чужой state, отказ, чужой, просроченный, повторный и поддельный токен', async (t) => {
+  const { get, callback, idToken, sessions } = await withAuth(t);
   const go = await get('/auth/google');
-  const state = new URL(go.headers.get('location')).searchParams.get('state');
-  const where = async (q, cookie = cookies(go)) => (await get('/auth/callback?' + q, cookie)).headers.get('location');
-  assert.equal(await where('code=c&state=чужой'), '/?login=failed');
-  assert.equal(await where(`code=c&state=${state}`, ''), '/?login=failed');
-  assert.equal(await where('code=c&state='), '/?login=failed');
-  assert.equal(await where(`error=access_denied&state=${state}`), '/?login=cancelled');
-  claims.aud = 'другое приложение';
-  assert.equal(await where(`code=c&state=${state}`), '/?login=failed');
+  const ask = new URL(go.headers.get('location')).searchParams;
+  const nonce = ask.get('nonce');
+  const where = async (form, cookie = cookies(go)) => (await callback({ state: ask.get('state'), ...form }, cookie)).headers.get('location');
+  const good = idToken({ nonce });
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const unsigned = Buffer.from('{"alg":"none","kid":"k1"}').toString('base64url') + '.' + good.split('.')[1] + '.';
+  const bad = [
+    [{ state: 'чужой', id_token: good }],
+    [{ state: '', id_token: good }, ''],
+    [{}],
+    [{ id_token: idToken({ nonce, aud: 'другое приложение' }) }],
+    [{ id_token: idToken({ nonce, iss: 'https://evil.test' }) }],
+    [{ id_token: idToken({ nonce, exp: 1 }) }],
+    [{ id_token: idToken({ nonce: createHash('sha256').update('другой вход').digest('base64url') }) }],
+    [{ id_token: idToken({ nonce }, other) }],
+    [{ id_token: unsigned }],
+  ];
+  for (const [form, cookie] of bad) assert.equal(await where(form, cookie), '/?login=failed', JSON.stringify(form));
+  assert.equal(await where({ error: 'access_denied' }), '/?login=cancelled');
+  assert.equal(sessions.size, 0);
+  assert.equal(await where({ id_token: good }), '/');
 });
 
 test('настройки: пусто — без аккаунтов, заполнено частично — понятная ошибка', () => {
   assert.equal(accountsEnv({}), null);
-  assert.throws(() => accountsEnv({ GOOGLE_CLIENT_ID: 'x' }), /GOOGLE_CLIENT_SECRET, SUPABASE_URL, SUPABASE_SECRET_KEY/);
-  const all = { GOOGLE_CLIENT_ID: 'x ', GOOGLE_CLIENT_SECRET: 'x', SUPABASE_URL: 'x', SUPABASE_SECRET_KEY: 'x', RENDER_EXTERNAL_URL: 'https://r' };
+  assert.throws(() => accountsEnv({ GOOGLE_CLIENT_ID: 'x' }), /SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SERVER_KEY/);
+  const all = { GOOGLE_CLIENT_ID: 'x ', SUPABASE_URL: 'x', SUPABASE_PUBLISHABLE_KEY: 'x', SERVER_KEY: 'x', RENDER_EXTERNAL_URL: 'https://r' };
   assert.equal(accountsEnv(all).publicUrl, 'https://r');
   assert.equal(accountsEnv(all).clientId, 'x');
 });

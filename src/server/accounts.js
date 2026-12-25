@@ -8,13 +8,13 @@ const RETRY = [0, 1000, 3000, 10_000, 30_000];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const hashOf = (token) => createHash('sha256').update(token).digest('hex');
 
-/** Вызов функций базы через REST. */
-export function supabaseRpc({ url, key, fetch = globalThis.fetch }) {
+/** Вызов функций базы через REST: публичный ключ проекта и пароль сервера. */
+export function supabaseRpc({ url, key, serverKey, fetch = globalThis.fetch }) {
   return async (fn, args) => {
-    const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/rpc/${fn}`, {
+    const res = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/rpc/server_call`, {
       method: 'POST',
-      headers: { apikey: key, 'content-type': 'application/json', ...(key.startsWith('eyJ') && { authorization: `Bearer ${key}` }) },
-      body: JSON.stringify(args),
+      headers: { apikey: key, 'content-type': 'application/json' },
+      body: JSON.stringify({ p_key: serverKey, p_fn: fn, p_args: args }),
       signal: AbortSignal.timeout(10_000),
     });
     const text = await res.text();

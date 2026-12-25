@@ -41,9 +41,9 @@ npm start
 
 | Переменная | Где взять |
 |---|---|
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | [Google Auth Platform](https://console.cloud.google.com/auth/clients) → клиент типа Web application. Authorized redirect URI: `https://ваш-адрес/auth/callback` |
-| `SUPABASE_URL` | Адрес проекта Supabase |
-| `SUPABASE_SECRET_KEY` | Supabase → Settings → API Keys → Secret key (`sb_secret_…`). **Секрет: не кладите его в репозиторий** |
+| `GOOGLE_CLIENT_ID` | [Google Auth Platform](https://console.cloud.google.com/auth/clients) → клиент типа Web application. Authorized redirect URI: `https://ваш-адрес/auth/callback`. Client secret не нужен |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Адрес и публичный ключ проекта Supabase |
+| `SERVER_KEY` | Пароль сервера к базе, придумываете сами: `openssl rand -hex 32`. **Секрет: не кладите его в репозиторий.** В базу добавляется только его хэш: `insert into private.server_keys (hash) values (encode(sha256('пароль'), 'hex'));` |
 
 Свой адрес сервер берёт из `PUBLIC_URL`, на Render — сам из `RENDER_EXTERNAL_URL`. Таблицы и функции базы лежат в `supabase/migrations`.
 
