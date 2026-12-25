@@ -3,6 +3,7 @@ import { POINTS, RANKS } from '../../core/cards.js';
 import { RULE_PARAMS, defaultConfig } from '../../core/config.js';
 import { BOT_LEVELS } from '../../bots/bot.js';
 import { explain, languageName, languages, list, rankLabel, t, tn } from '../i18n/index.js';
+import { account, inAppBrowser, signInUrl } from '../account.js';
 import { COLORS, NAME_MAX, SPEEDS, saveSettings, settings } from '../settings.js';
 import { staticCard } from './cards.js';
 import { choice, dialog, fillEl, h, icon } from './dom.js';
@@ -17,18 +18,59 @@ function page(title, onback, ...body) {
     h('div.body', {}, body));
 }
 
-export function menuScreen({ saved, room, go }) {
+const plus = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + tn('coins', Math.abs(n));
+
+const home = (...body) => h('main.home', {},
+  h('div.art', {}, rug(), h('div.fan', {}, ['HK', 'S10', 'DA', 'CQ'].map((c) => staticCard(c)))),
+  h('div.menu', {}, h('h1', {}, t('app.title')), body));
+
+/** Пока сервер не ответил, кто мы. retry есть, только если он не ответил совсем. */
+export const waitScreen = (retry) => home(
+  h('p', { role: 'status' }, t(retry ? 'auth.noServer' : 'auth.loading')),
+  retry && h('button.btn.main', { id: 'retry', onclick: retry }, t('auth.retry')));
+
+export function signInScreen({ room, problem }) {
+  const note = h('p.note', { role: 'status' });
+  const url = location.origin + '/' + (room ? '?room=' + room : '');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      note.textContent = t('lobby.copied');
+    } catch (e) {
+      note.textContent = t('lobby.shareFail', { url });
+    }
+  };
+  return home(
+    problem && h('p.error', { role: 'alert' }, t(problem === 'cancelled' ? 'auth.cancelled' : 'auth.failed')),
+    inAppBrowser() && [h('p.notice', {}, t('auth.inApp')), h('button.btn.second', { id: 'copy-link', onclick: copy }, t('auth.copy')), note],
+    h('a.btn.main', { id: 'google', href: signInUrl(room) }, t('auth.google')),
+    h('p', {}, t('auth.why')));
+}
+
+function purse(bonus) {
+  const { user } = account;
+  const take = h('button.btn.second', {
+    id: 'bonus',
+    onclick: async () => {
+      take.disabled = true;
+      if (!await bonus()) {
+        take.disabled = false;
+        take.textContent = t('bonus.fail');
+      }
+    },
+  }, t('bonus.take'));
+  return [h('p.purse', { id: 'purse' }, h('span', {}, user.name), h('b', {}, tn('coins', user.coins))), user.bonus && take];
+}
+
+export function menuScreen({ saved, room, go, bonus }) {
   const item = (id, cls, onclick, label = t('menu.' + id)) => h('button.btn', { id: 'menu-' + id, class: cls, onclick }, label);
-  return h('main.home', {},
-    h('div.art', {}, rug(), h('div.fan', {}, ['HK', 'S10', 'DA', 'CQ'].map((c) => staticCard(c)))),
-    h('div.menu', {},
-      h('h1', {}, t('app.title')),
-      h('p', {}, t('app.tagline')),
+  return home(
+      account.user ? purse(bonus) : h('p', {}, t('app.tagline')),
       saved && item('continue', 'main', () => go('continue')),
       room && item('return', 'main', () => go('return'), t('menu.returnRoom', { code: room.code })),
       item('bots', saved || room ? 'second' : 'main', () => go('bots')),
       item('friends', 'second', () => go('friends')),
-      h('div.pair', {}, item('rules', 'ghost', () => go('rules')), item('settings', 'ghost', () => go('settings')))));
+      h('div.pair', {}, item('rules', 'ghost', () => go('rules')), item('settings', 'ghost', () => go('settings'))));
 }
 
 export function botsScreen({ back, start }) {
@@ -55,13 +97,13 @@ export function botsScreen({ back, start }) {
     choice({ name: 'level', label: t('bots.level'), options: BOT_LEVELS.slice().reverse().map((l) => ({ value: l, label: t('bots.level.' + l) })), value: settings.botLevel, onpick: (v) => saveSettings({ botLevel: v }) }),
     h('fieldset.choice', {}, h('legend', {}, t('bots.names')), h('div.names', {}, names)),
     h('button.btn.main', { id: 'bots-start', onclick: start }, t('bots.start')),
-    h('p.note', {}, t('bots.offline')));
+    !account.on && h('p.note', {}, t('bots.offline')));
 }
 
 export function friendsScreen({ back, code, enter, standalone }) {
   if (standalone) return page(t('friends.title'), back, h('p', {}, t('friends.standalone')));
   const error = h('p.error', { role: 'alert' });
-  const name = h('input', { id: 'name', type: 'text', maxLength: 14, value: settings.name, autocomplete: 'nickname', oninput: () => saveSettings({ name: name.value }) });
+  const name = h('input', { id: 'name', type: 'text', maxLength: 14, value: settings.name || (account.user ? account.user.name : ''), autocomplete: 'nickname', oninput: () => saveSettings({ name: name.value }) });
   const codeEl = h('input.code', { id: 'code', type: 'text', inputMode: 'numeric', maxLength: 7, value: code || '', autocomplete: 'off', placeholder: '000000' });
   const buttons = [];
   const busy = (on) => {
@@ -76,6 +118,7 @@ export function friendsScreen({ back, code, enter, standalone }) {
       return;
     }
     busy(true);
+    saveSettings({ name: name.value });
     enter({ ...hello, name: name.value });
   };
   const fail = (e) => {
@@ -119,6 +162,11 @@ export function lobbyScreen({ send, leave, share }) {
     const missing = seats.filter((s) => !s).length;
     const allOn = seats.every((s) => s && s.online);
     const team = room.mode === '2x2';
+    const { stake } = room;
+    const me = seats[you];
+    const hostName = (seats.find((s) => s && s.host) || {}).name;
+    const waiting = stake ? seats.filter((s) => s && !s.host && !s.ready).map((s) => s.name) : [];
+    const poor = stake > 0 && room.coins < stake;
     const seat = (s, i) => h('li', { class: `${s ? '' : 'free'}${picked === i ? ' picked' : ''}` },
       h(host ? 'button' : 'div', {
         class: 'place',
@@ -133,7 +181,7 @@ export function lobbyScreen({ send, leave, share }) {
         }),
       },
       h('b', {}, s ? s.name : t('lobby.empty')),
-      s && h('span', {}, [i === you && t('lobby.you'), s.host && t('lobby.host'), !s.online && t('lobby.offline')].filter(Boolean).join(', '))),
+      s && h('span', {}, [i === you && t('lobby.you'), s.host && t('lobby.host'), !s.online && t('lobby.offline'), stake > 0 && !s.host && s.ready && t('stake.ok')].filter(Boolean).join(', '))),
       host && s && i !== you && h('button.round.small', { 'aria-label': t('lobby.kick', { name: s.name }), onclick: () => send({ t: 'kick', seat: i }) }, icon('i-close')));
     const places = team
       ? h('div.teams', {}, [0, 1].map((k) => h('section', {}, h('h3', {}, t('lobby.team', { n: k + 1 })), h('ul.seats', {}, seat(seats[k], k), seat(seats[k + 2], k + 2)))))
@@ -145,11 +193,19 @@ export function lobbyScreen({ send, leave, share }) {
       host && choice({ name: 'lobby-mode', label: t('bots.players'), options: modeOptions(), value: room.mode, onpick: (mode) => send({ t: 'mode', mode }) }),
       places,
       host && team && h('p.note', {}, t('lobby.swapHint')),
+      room.stakes.length > 0 && h('div.block', {},
+        host
+          ? choice({ name: 'stake', label: t('stake.label'), options: room.stakes.map((n) => ({ value: n, label: n || t('stake.none') })), value: stake, onpick: (n) => send({ t: 'stake', stake: n }) })
+          : h('p', { id: 'stake-now' }, h('b', {}, stake ? t('stake.now', { coins: tn('coins', stake) }) : t('stake.free'))),
+        h('p.note', { id: 'balance' }, t('stake.balance', { coins: tn('coins', room.coins) })),
+        poor && h('p.note', {}, t('stake.poor')),
+        !host && stake > 0 && !me.ready && h('button.btn.main', { id: 'agree', disabled: poor, onclick: () => send({ t: 'ready', stake }) }, t('stake.agree', { coins: tn('coins', stake) }))),
       error,
-      host
-        ? h('button.btn.main', { id: 'room-start', disabled: missing > 0 || !allOn, onclick: () => send({ t: 'start' }) },
-          missing ? t('lobby.waitPlayers', { n: missing }) : allOn ? t('lobby.start') : t('lobby.waitOnline'))
-        : h('p.note', {}, missing ? t('lobby.waitPlayers', { n: missing }) : t('lobby.waitHost', { name: (seats.find((s) => s && s.host) || {}).name })),
+      room.starting ? h('p.ready', { role: 'status' }, t('stake.starting')) : host
+        ? h('button.btn.main', { id: 'room-start', disabled: missing > 0 || !allOn || waiting.length > 0 || poor, onclick: () => send({ t: 'start' }) },
+          missing ? t('lobby.waitPlayers', { n: missing }) : !allOn ? t('lobby.waitOnline')
+            : waiting.length ? t('stake.wait', { names: waiting.join(', ') }) : t('lobby.start'))
+        : h('p.note', {}, missing ? t('lobby.waitPlayers', { n: missing }) : t(stake && me.ready ? 'stake.agreed' : 'lobby.waitHost', { name: hostName })),
       h('details', {}, h('summary', {}, t('lobby.rules')), rulesTable(room.config)));
   };
   return el;
@@ -172,6 +228,7 @@ export function rulesContent(config) {
     h('p.note', {}, t('rules.pointsNote')),
     h('h2', {}, t('rules.score')),
     h('p', {}, t('rules.scoreNote')),
+    account.on && [h('h2', {}, t('rules.coins')), h('ul', {}, [1, 2, 3, 4].map((i) => h('li', {}, t('rules.coins.' + i))))],
     h('h2', {}, t('rules.temp')),
     h('p', {}, t('rules.tempNote')),
     rulesTable(config),
@@ -192,7 +249,7 @@ export function viewSettings(onchange = () => {}) {
   ];
 }
 
-export function settingsScreen({ back, reload }) {
+export function settingsScreen({ back, reload, signOut }) {
   const body = h('div');
   const draw = () => fillEl(body,
     h('h2', {}, t('settings.view')),
@@ -211,7 +268,8 @@ export function settingsScreen({ back, reload }) {
           if (p.id === 'trumpRule') draw();
         },
       })),
-    h('button.btn.second', { onclick: () => { saveSettings({ rules: defaultConfig() }); draw(); } }, t('settings.reset')));
+    h('button.btn.second', { onclick: () => { saveSettings({ rules: defaultConfig() }); draw(); } }, t('settings.reset')),
+    account.user && [h('h2', {}, t('auth.account')), h('p', {}, account.user.name), h('button.btn.second', { id: 'sign-out', onclick: signOut }, t('auth.out'))]);
   draw();
   return page(t('settings.title'), back, body);
 }
@@ -226,8 +284,11 @@ export function trickRow(trick, name, you) {
       h('div.mini', { class: p.kind }, p.cards.map((c) => staticCard(c))))));
 }
 
+/** Сколько монет принесла партия. Приходит с сервера отдельно, поэтому рисуется отдельно. */
+export const payoutLine = (payout, you) => (payout ? plus(payout[you]) : '');
+
 /** Итог партии поверх стола. actions — кнопки. */
-export function resultPanel({ view, name, wins, actions }) {
+export function resultPanel({ view, name, wins, actions, payout }) {
   const { result, you, team } = view;
   const mine = result.winners.includes(you);
   const title = !result.winners.length
@@ -236,6 +297,7 @@ export function resultPanel({ view, name, wins, actions }) {
   const order = result.sides.map((s, i) => ({ ...s, i })).sort((a, b) => b.points - a.points);
   return h('section.result', { role: 'dialog', 'aria-label': title, tabIndex: -1, class: mine ? 'won' : '' },
     h('h2', {}, title),
+    h('div.won-coins', { id: 'payout' }, payoutLine(payout, you)),
     h('div.scores', {}, order.map((s) =>
       h('div', { class: result.winnerSide === s.i ? 'top' : '' },
         h('div.line', {}, h('b', {}, joinNames(s.seats.map(name))), h('span', {}, tn('points', s.points))),
